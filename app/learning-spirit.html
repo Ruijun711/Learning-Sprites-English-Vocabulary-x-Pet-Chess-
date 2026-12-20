@@ -105,6 +105,25 @@ canvas{background:#efe7d6;border-radius:12px;max-width:100%;touch-action:manipul
 .egg{border:1px dashed var(--line);border-radius:10px;padding:8px 12px;font-size:13px;background:#fff}
 .help p,.help li{font-size:14px;line-height:1.75}
 .toggle{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}
+/* 羈絆與戰棋闖關 */
+.syn{display:flex;align-items:center;gap:6px;font-size:13px;padding:4px 6px;border-radius:8px;margin:2px 0}
+.syn.on{background:#fff3dc}.syn.off{opacity:.55}
+.syn .ticks{font-family:monospace;letter-spacing:1px;color:var(--muted)}.syn.on .ticks{color:var(--accent2);font-weight:700}
+.syn .d{color:var(--muted);font-size:12px}
+.chstat{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin-bottom:8px}.chstat b{color:var(--accent2)}
+.bench{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin-top:8px;max-width:420px}
+.slot{aspect-ratio:1;border:2px dashed var(--line);border-radius:10px;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;position:relative;line-height:0}
+.slot.has{border-style:solid}.slot.sel{border-color:var(--accent2);background:#fff3dc}
+.slot img{width:80%;height:auto}.slot .st{position:absolute;bottom:2px;font-size:9px;line-height:1;color:var(--accent2)}
+.shop{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin-top:6px}
+.scard{border:2px solid var(--line);border-radius:10px;background:#fff;padding:4px 2px;text-align:center;cursor:pointer;font:inherit;font-size:12px;color:var(--ink);min-width:0}
+.scard .cat{font-size:10px;padding:0 5px}
+.scard:hover:not(:disabled){border-color:var(--accent2)}.scard:disabled{opacity:.35;cursor:not-allowed}
+.scard.empty{border-style:dashed;cursor:default;color:var(--muted)}
+.scard .c{font-weight:700;color:var(--accent2)}.scard.own{box-shadow:0 0 0 2px #ffd58a inset}
+.chq{border:1px solid #cfdcf3;background:#f3f7ff;border-radius:10px;padding:10px 12px;margin:10px 0}
+.chq .opts{grid-template-columns:1fr 1fr;gap:6px}.chq .opt{padding:8px 10px;font-size:15px}
+.chlog{font-size:12px;color:#4a453f;line-height:1.7;max-height:150px;overflow:auto}
 @media (max-width:600px){.opts{grid-template-columns:1fr}main{margin:0 6px;padding:12px}nav{padding:8px 6px 0}}
 </style>
 </head>
@@ -117,6 +136,7 @@ canvas{background:#efe7d6;border-radius:12px;max-width:100%;touch-action:manipul
   <button data-t="quiz" class="on">做題</button>
   <button data-t="pets">寵物倉庫</button>
   <button data-t="battle">對戰</button>
+  <button data-t="chess">戰棋闖關</button>
   <button data-t="words">單字紀錄</button>
   <button data-t="help">說明與設定</button>
 </nav>
@@ -130,6 +150,12 @@ canvas{background:#efe7d6;border-radius:12px;max-width:100%;touch-action:manipul
     <div class="battle">
       <canvas id="board" width="420" height="380"></canvas>
       <div class="side" id="battleSide"></div>
+    </div>
+  </section>
+  <section id="tab-chess">
+    <div class="battle">
+      <div style="max-width:420px"><canvas id="chessBoard" width="420" height="380"></canvas><div class="bench" id="chessBench"></div><div id="chessShop"></div></div>
+      <div class="side" id="chessSide"></div>
     </div>
   </section>
   <section id="tab-words"><div id="wordsBox"></div></section>
@@ -459,8 +485,8 @@ const battlesLeft = () => CFG.BATTLE_BASE + S.daily.bonus - S.daily.battles;
 // ---------- 出題 ----------
 let sess = { mode: 'normal', q: null, answered: false, queue: [], idx: 0, total: 0, lastWord: null };
 function typeFor(m) { return m <= 0 ? 'en2zh' : m === 1 ? pick(['zh2en', 'cloze']) : m === 2 ? 'spell' : pick(['en2zh', 'zh2en', 'cloze', 'spell']); }
-function buildQ(w) {
-  const W = WMAP[w], r = S.words[w], type = typeFor(r ? r.m : 0), q = { word: w, type };
+function buildQ(w, forceType) {
+  const W = WMAP[w], r = S.words[w], type = forceType || typeFor(r ? r.m : 0), q = { word: w, type };
   if (type === 'spell') { q.answer = W.w; return q; }
   const f = type === 'en2zh' ? 'zh' : 'w';
   const pool = shuffle(WORDS.filter(x => x.w !== W.w && x[f] !== W[f])).sort((a, b) => (b.cat === W.cat) - (a.cat === W.cat));
@@ -524,26 +550,35 @@ function submit(ans) {
   sess.result = Object.assign({ ok, ans }, record(q, ok));
   renderQuiz(); renderHeader(); renderDesk();
 }
-function record(q, ok) {
-  const W = WMAP[q.word], now = Date.now();
+// 單字本身的紀錄：熟練度、錯題、作答紀錄（做題和戰棋闖關共用）
+function markWord(q, ok, mode, shownAt) {
+  const now = Date.now();
   const r = S.words[q.word] || (S.words[q.word] = { seen: 0, correct: 0, wrong: 0, last: 0, m: 0, learned: false });
   // 作答紀錄（正式版存進 answer_records；同意上傳的測試者會匿名上傳）
-  S.records.push({ t: now, word: q.word, type: q.type, ok, mode: sess.mode, sec: Math.round((now - (sess.shownAt || now)) / 100) / 10, ver: S.pure ? 'practice' : 'pet' });
+  S.records.push({ t: now, word: q.word, type: q.type, ok, mode, sec: Math.round((now - (shownAt || now)) / 100) / 10, ver: S.pure ? 'practice' : 'pet' });
   r.seen++; r.last = now; S.lastPractice = now;
-  const out = { gain: 0, capped: false, egg: null, hatched: [] };
-  if (ok && sess.mode === 'evo') sess.evoOk++;
   if (ok) {
     r.correct++; r.m = Math.min(3, r.m + 1); if (r.m >= 2) r.learned = true;
     S.wrongBank = S.wrongBank.filter(w => w !== q.word);                      // 答對 1 次移出錯題
     S.daily.correct++;
     S.daily.bonus = Math.min(CFG.BATTLE_BONUS_MAX, Math.floor(S.daily.correct / CFG.BATTLE_PER_CORRECT));
+  } else {
+    r.wrong++; r.m = Math.max(0, r.m - 1);
+    if (!S.wrongBank.includes(q.word)) S.wrongBank.push(q.word);              // 答錯 1 次進入錯題
   }
+}
+function rewardAnswer(q, ok, mode, partner = null) {
+  const W = WMAP[q.word];
+  const out = { gain: 0, capped: false, egg: null, hatched: [] };
+
   if (ok && !S.pure) {                                                        // 純練習版沒有寵物、蛋、對戰
     const pts = q.type === 'spell' ? CFG.PTS_SPELL : CFG.PTS_CHOICE;
-    const counted = sess.mode === 'normal' || sess.mode === 'forced';         // 抽考、額外題不計入每日上限
+    const counted = ['normal', 'forced', 'chess'].includes(mode);         // 抽考、額外題不計入每日上限
     let g = pts;
     if (counted) { g = Math.max(0, Math.min(pts, CFG.DAILY_CAP - S.daily.points)); S.daily.points += g; out.capped = g < pts; }
-    deskPets().forEach(p => p.xp += g * rule('XP_MUL'));                       // 桌面每隻都拿全額（展示模式 ×10）
+    const recipients = new Set(deskPets());
+    if (partner) recipients.add(partner);
+    recipients.forEach(p => p.xp += g * rule('XP_MUL'));                       // 桌面每隻都拿全額（展示模式 ×10）
     out.gain = g;
     // 孵蛋進度
     for (const e of S.eggs) e.prog++;
@@ -555,10 +590,13 @@ function record(q, ok) {
     S.eggs = S.eggs.filter(e => e.prog < e.need);
     // 掉蛋：答對哪一類就掉哪一類
     if (Math.random() < rule('EGG_RATE')) { const e = { cat: W.cat, prog: 0, need: rule('HATCH_NEED') }; S.eggs.push(e); out.egg = e; }
-  } else if (!ok) {
-    r.wrong++; r.m = Math.max(0, r.m - 1);
-    if (!S.wrongBank.includes(q.word)) S.wrongBank.push(q.word);              // 答錯 1 次進入錯題
   }
+  return out;
+}
+function record(q, ok) {
+  markWord(q, ok, sess.mode, sess.shownAt);
+  if (ok && sess.mode === 'evo') sess.evoOk++;
+  const out = rewardAnswer(q, ok, sess.mode);
   if (sess.mode === 'forced') S.forced--;
   S.pets.forEach(checkEvo);
   save();
@@ -643,18 +681,27 @@ function petCard(p) {
   const xpTxt = lv >= CFG.LV_MAX ? `經驗 ${p.xp}（等級已滿）` : `經驗 ${p.xp}（下一級還差 ${xpFor(lv + 1) - p.xp}）`;
   const ivTxt = v => (v >= 1 ? '+' : '') + Math.round((v - 1) * 100) + '%';
   return `<div class="pcard"><div class="top"><div class="em">${petImg(p, 72)}</div><div>
-      <div class="nm">${petName(p)} <span class="meta">Lv.${lv} · 第 ${p.stage + 1} 階</span></div>
+      <div class="nm">${activeCaptain()?.id === p.id ? "👑 闖關隊長 · " : ""}${petName(p)} <span class="meta">Lv.${lv} · 第 ${p.stage + 1} 階</span></div>
       <div>${catTag(sp.cat)} <span class="meta">${sp.range > 1 ? '遠程' : '近戰'}</span></div></div></div>
     <div class="row">HP ${st.hp}（${ivTxt(p.iv.hp)}）　攻擊 ${st.atk}（${ivTxt(p.iv.atk)}）<br>${xpTxt}</div>
     <div class="row">技能「${sp.skill.name}」：${sp.skill.desc}<br><span class="meta">冷卻 ${sp.skill.cd} 回合 · 強度 ×${skillPow(sp.cat).toFixed(2)}</span></div>
     <div class="row">${evo}</div>
     ${r && r.ready ? `<div class="row" style="margin-top:8px"><button class="btn evo" data-evo="${p.id}" style="width:100%">⚡ 進化挑戰</button></div>` : ''}
     <div class="row" style="margin-top:8px"><button class="btn ${p.desk ? 'alt' : ''}" data-mv="${p.id}">${p.desk ? '收進倉庫' : '放到桌面'}</button>
+    </div>
+    <button class="btn warn" style="width:100%;margin-top:8px" data-lead="${p.id}">${S.chess?.phase === 'prep' ? (activeCaptain()?.id === p.id ? '繼續闖關' : S.nextCaptain === p.id ? '已選為下局隊長' : '下局帶隊闖關') : '👑 帶隊闖關'}</button>
+    <div style="margin-top:8px">
       <button class="btn del" data-del="${p.id}" title="永久刪除這隻精靈">🗑️ 放生</button></div></div>`;
 }
 function renderPets() {
   const desk = deskPets(), store = S.pets.filter(p => !p.desk);
+  const running = S.chess?.phase === 'prep', captain = activeCaptain();
+  const next = S.pets.find(p => p.id === S.nextCaptain);
   $('#petsBox').innerHTML = `
+    <div class="banner"><div><b>👑 帶隊闖關</b>
+      <div>${running ? `第 ${S.chess.round} 回合 · ${captain ? '隊長 ' + petName(captain) : '舊局沒有隊長'}。可在下方預選下局隊長。` : '點選下方精靈卡的「帶隊闖關」，就能讓牠當隊長。'}</div>
+      ${next ? `<div>下局隊長 · ${petName(next)} #${next.id}</div>` : ''}</div>
+      <button class="btn warn" id="openChess">${running ? '繼續闖關' : '選擇隊長'}</button></div>
     <h3 style="margin-top:0">🖥️ 桌面（對戰隊伍）${desk.length}/${CFG.DESK_MAX}</h3>
     <div class="grid">${desk.map(petCard).join('') || '<div class="muted">桌面上沒有寵物</div>'}</div>
     <h3>🥚 蛋 ${S.eggs.length} 顆</h3>
@@ -667,9 +714,19 @@ function renderPets() {
     p.desk = !p.desk; p.pos = null; save(); renderPets(); renderDesk(); renderBattleSide(); drawFormation();
   });
   document.querySelectorAll('[data-evo]').forEach(b => b.onclick = () => startEvo(+b.dataset.evo));
-  // 放生：按一次變成「確定放生？」，3 秒內再按一次才真的刪除
+  $('#openChess').onclick = () => switchTab('chess');
+  document.querySelectorAll('[data-lead]').forEach(b => b.onclick = () => {
+    const id = +b.dataset.lead;
+    if (running && captain?.id !== id) {
+      S.nextCaptain = id;
+      save(); renderPets(); toast('已預選下局隊長，本局進度不變'); return;
+    }
+    switchTab('chess');
+    if (!running) $('#cCaptain').value = b.dataset.lead;
+  });
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const id = +b.dataset.del, p = S.pets.find(x => x.id === id);
+    if (activeCaptain()?.id === id) return toast('隊長正在闖關，結束後才能放生');
     if (S.pets.length <= 1) return toast('至少要留一隻精靈陪你');
     if (!b.dataset.armed) {
       b.dataset.armed = 1; b.textContent = '確定放生？'; b.classList.add('armed');
@@ -677,6 +734,7 @@ function renderPets() {
       return;
     }
     S.pets = S.pets.filter(x => x.id !== id);
+    if (S.nextCaptain === id) delete S.nextCaptain;
     if (S.extraPet === id) S.extraPet = null;
     if (selPet === id) selPet = null;
     if (sayPet === id) sayPet = null;
@@ -720,11 +778,43 @@ function teamSnapshot(list) {
   autoArrange(list);
   return list.map(p => { const st = petStats(p), sp = SP[p.sp]; return { sp: p.sp, stage: p.stage, name: petName(p), em: petEm(p), cat: sp.cat, hp: st.hp, atk: st.atk, range: st.range, as: st.as, scale: st.atk / sp.atk, pow: skillPow(sp.cat), pos: { ...p.pos } }; });
 }
+// ---------- 羈絆：場上同屬性湊滿 2 隻、4 隻，各屬性有自己的效果 ----------
+const SYN_AT = [2, 4];
+const SYN = {
+  food:    { name: '飽足', desc: ['食物精靈開場獲得 25% 最大 HP 的護盾', '全隊開場獲得 30% 最大 HP 的護盾'] },
+  nature:  { name: '再生', desc: ['自然精靈每 4 回合回復 5% 最大 HP', '全隊每 4 回合回復 6% 最大 HP'] },
+  body:    { name: '鬥志', desc: ['身體與健康精靈攻擊 +25%', '身體與健康精靈攻擊 +50%，其他隊友攻擊 +15%'] },
+  life:    { name: '安穩', desc: ['生活精靈受到的傷害 −25%', '生活精靈受到的傷害 −45%，其他隊友 −15%'] },
+  society: { name: '效率', desc: ['社會與工作精靈技能冷卻 −30%', '社會與工作精靈技能冷卻 −50%，開場技能就緒'] },
+  general: { name: '博學', desc: ['全隊技能強度 +15%', '全隊技能強度 +35%'] },
+};
 function bonds(team) {
   const cnt = {}; team.forEach(u => cnt[u.cat] = (cnt[u.cat] || 0) + 1);
-  return Object.entries(cnt).filter(([, n]) => n >= 2).map(([c, n]) => ({ cat: c, n, tier: n >= 3 ? 2 : 1 }));
+  return Object.entries(cnt).filter(([, n]) => n >= SYN_AT[0]).map(([c, n]) => ({ cat: c, n, tier: n >= SYN_AT[1] ? 2 : 1 }));
 }
-const BOND_TXT = t => t === 2 ? '攻擊 +20%、HP +10%' : '攻擊 +10%';
+const BOND_TXT = b => `${SYN[b.cat].name}：${SYN[b.cat].desc[b.tier - 1]}`;
+// 一隻精靈在這組羈絆下的修正值
+function synMods(cat, bd) {
+  const tier = c => (bd.find(b => b.cat === c) || { tier: 0 }).tier, own = c => cat === c;
+  const m = { shield: 0, regen: 0, atk: 1, taken: 1, cd: 1, ready: false, pow: 1 };
+  const f = tier('food');    if (f === 2) m.shield = 0.3; else if (f === 1 && own('food')) m.shield = 0.25;
+  const n = tier('nature');  if (n === 2) m.regen = 0.06; else if (n === 1 && own('nature')) m.regen = 0.05;
+  const b = tier('body');    if (b && own('body')) m.atk = b === 2 ? 1.5 : 1.25; else if (b === 2) m.atk = 1.15;
+  const l = tier('life');    if (l && own('life')) m.taken = l === 2 ? 0.55 : 0.75; else if (l === 2) m.taken = 0.85;
+  const s = tier('society'); if (s && own('society')) { m.cd = s === 2 ? 0.5 : 0.7; m.ready = s === 2; }
+  const g = tier('general'); if (g) m.pow = g === 2 ? 1.35 : 1.15;
+  return m;
+}
+// 羈絆面板：列出 6 個屬性，已生效的亮起來
+function synPanel(team) {
+  const cnt = {}; team.forEach(u => cnt[u.cat] = (cnt[u.cat] || 0) + 1);
+  return Object.keys(CATS).sort((a, b) => (cnt[b] || 0) - (cnt[a] || 0)).map(c => {
+    const n = cnt[c] || 0, tier = n >= SYN_AT[1] ? 2 : n >= SYN_AT[0] ? 1 : 0;
+    const d = tier ? SYN[c].desc[tier - 1] : `湊 ${SYN_AT[0]} 隻：${SYN[c].desc[0]}`;
+    const next = tier === 1 ? `（湊 ${SYN_AT[1]} 隻：${SYN[c].desc[1]}）` : '';
+    return `<div class="syn ${tier ? 'on' : 'off'}">${catTag(c)}<b>${SYN[c].name}</b><span class="ticks">${n}/${SYN_AT.join('/')}</span><span class="d">${d}${next}</span></div>`;
+  }).join('');
+}
 
 // ---------- 戰鬥模擬（正式版在伺服器上跑，避免作弊） ----------
 function simulate(teamA, teamB, seed) {
@@ -733,12 +823,11 @@ function simulate(teamA, teamB, seed) {
   [[teamA, 0], [teamB, 1]].forEach(([team, side]) => {
     const bd = bonds(team);
     team.forEach(t => {
-      const b = bd.find(x => x.cat === t.cat), tier = b ? b.tier : 0;
-      const hp = Math.round(t.hp * (tier === 2 ? 1.1 : 1)), atk = t.atk * (tier === 2 ? 1.2 : tier === 1 ? 1.1 : 1);
+      const m = synMods(t.cat, bd), sk = SP[t.sp].skill, cd = Math.max(2, Math.round(sk.cd * m.cd));
       const pos = side === 0 ? t.pos : { c: COLS - 1 - t.pos.c, r: ROWS - 1 - t.pos.r };
-      units.push({ id: units.length, side, name: t.name, em: t.em, sp: t.sp, stage: t.stage, c: pos.c, r: pos.r, hp, maxHp: hp, atk, range: t.range, as: t.as,
-        atkT: 1 + Math.floor(rnd() * t.as), moveT: 0, cdT: Math.ceil(SP[t.sp].skill.cd * 0.6), skill: SP[t.sp].skill, pow: t.pow, scale: t.scale,
-        shield: 0, stun: 0, buffs: [], alive: true });
+      units.push({ id: units.length, side, name: t.name, em: t.em, sp: t.sp, stage: t.stage, c: pos.c, r: pos.r, hp: t.hp, maxHp: t.hp, atk: t.atk * m.atk, range: t.range, as: t.as,
+        atkT: 1 + Math.floor(rnd() * t.as), moveT: 0, cd, cdT: m.ready ? 1 : Math.ceil(cd * 0.6), skill: sk, pow: t.pow * m.pow, scale: t.scale,
+        shield: Math.round(t.hp * m.shield), regen: m.regen, taken: m.taken, stun: 0, buffs: [], alive: true });
     });
   });
   const alive = s => units.filter(u => u.alive && u.side === s);
@@ -746,7 +835,7 @@ function simulate(teamA, teamB, seed) {
   const snap = () => units.map(u => ({ id: u.id, c: u.c, r: u.r, hp: u.hp, shield: Math.round(u.shield), stun: u.stun > 0, alive: u.alive }));
   const events = [];
   function hurt(src, tgt, dmg) {
-    dmg = Math.max(1, Math.round(dmg));
+    dmg = Math.max(1, Math.round(dmg * tgt.taken));
     const ab = Math.min(tgt.shield, dmg); tgt.shield -= ab; tgt.hp -= dmg - ab;
     events.push({ k: 'dmg', a: src.id, b: tgt.id, v: dmg });
     if (tgt.hp <= 0) { tgt.hp = 0; tgt.alive = false; }
@@ -778,6 +867,10 @@ function simulate(teamA, teamB, seed) {
   let winner = null;
   for (let t = 1; t <= MAXT && winner === null; t++) {
     events.length = 0;
+    if (t % 4 === 0) for (const u of units) {   // 自然羈絆：定時回血
+      if (!u.alive || !u.regen || u.hp >= u.maxHp) continue;
+      const v = Math.round(u.maxHp * u.regen); u.hp = Math.min(u.maxHp, u.hp + v); events.push({ k: 'heal', b: u.id, v });
+    }
     for (const u of units) {
       if (!u.alive) continue;
       u.buffs.forEach(b => b.left--); u.buffs = u.buffs.filter(b => b.left > 0);
@@ -785,7 +878,7 @@ function simulate(teamA, teamB, seed) {
       const foes = alive(1 - u.side); if (!foes.length) break;
       const tgt = foes.sort((a, b) => hexDist(u, a) - hexDist(u, b) || a.hp - b.hp)[0];
       u.cdT--; u.atkT--; u.moveT--;
-      if (u.cdT <= 0 && castSkill(u)) { u.cdT = u.skill.cd; continue; }
+      if (u.cdT <= 0 && castSkill(u)) { u.cdT = u.cd; continue; }
       if (hexDist(u, tgt) <= u.range) {
         if (u.atkT <= 0) { hurt(u, tgt, atkOf(u) * (0.9 + 0.2 * rnd())); events.push({ k: 'atk', a: u.id, b: tgt.id }); u.atkT = u.as; }
       } else if (u.moveT <= 0) {
@@ -824,12 +917,20 @@ function makeOpponent(rnd) {
 }
 
 // ---------- 畫面：對戰 ----------
-let selPet = null, replaying = false, speed = 1, skipFlag = false;
+let selPet = null, replaying = false, replayTab = 'battle', speed = 1, skipFlag = false;
 const cv = () => $('#board'), ctx = () => cv().getContext('2d');
-function sizeBoard() { const c = cv(); c.width = Math.ceil(MARGIN * 2 + HR * SQ3 * (COLS + 0.5)); c.height = Math.ceil(MARGIN * 2 + HR * 2 + HR * 1.5 * (ROWS - 1)); }
+function sizeBoard() { for (const c of [cv(), $('#chessBoard')]) { c.width = Math.ceil(MARGIN * 2 + HR * SQ3 * (COLS + 0.5)); c.height = Math.ceil(MARGIN * 2 + HR * 2 + HR * 1.5 * (ROWS - 1)); } }
 function hexPath(g, x, y) { g.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 180 * (60 * i - 30); g.lineTo(x + (HR - 1.5) * Math.cos(a), y + (HR - 1.5) * Math.sin(a)); } g.closePath(); }
+// 點擊位置 → 我方排陣區的格子（沒點到格子回傳 null）
+function hexHit(canvas, ev) {
+  const rect = canvas.getBoundingClientRect(), sx = canvas.width / rect.width;
+  const mx = (ev.clientX - rect.left) * sx, my = (ev.clientY - rect.top) * sx;
+  let hit = null, bd = 1e9;
+  for (const r of PLAYER_ROWS) for (let c = 0; c < COLS; c++) { const [x, y] = hexXY(c, r), d = Math.hypot(mx - x, my - y); if (d < bd) { bd = d; hit = { c, r }; } }
+  return hit && bd <= HR ? hit : null;
+}
 function drawGrid(g, highlight) {
-  g.clearRect(0, 0, cv().width, cv().height);
+  g.clearRect(0, 0, g.canvas.width, g.canvas.height);
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const [x, y] = hexXY(c, r); hexPath(g, x, y);
     g.fillStyle = highlight && PLAYER_ROWS.includes(r) ? '#dde9dc' : r < 4 ? '#ecdcd6' : '#e2ebe1'; g.fill();
@@ -847,6 +948,8 @@ function drawUnit(g, x, y, em, side, hpRatio, opt = {}) {
     if (opt.shield) { g.fillStyle = '#9cc4ff'; g.fillRect(x - 17, y + 20, Math.min(34, opt.shield / 2), 3); }
   }
   if (opt.stun) { g.font = '13px sans-serif'; g.fillText('💫', x + 14, y - 14); }
+  if (opt.captain) { g.save(); g.textAlign = 'center'; g.font = '14px sans-serif'; g.fillText('👑', x - 14, y - 12); g.restore(); }
+  if (opt.stars) { g.font = 'bold 10px sans-serif'; g.textAlign = 'center'; g.fillStyle = '#d9822b'; g.fillText('★'.repeat(opt.stars), x, y + HR - 4); }
   g.globalAlpha = 1;
 }
 function drawFormation() {
@@ -858,11 +961,8 @@ function drawFormation() {
 }
 function boardClick(ev) {
   if (replaying) return;
-  const rect = cv().getBoundingClientRect(), sx = cv().width / rect.width;
-  const mx = (ev.clientX - rect.left) * sx, my = (ev.clientY - rect.top) * sx;
-  let hit = null, bd = 1e9;
-  for (const r of PLAYER_ROWS) for (let c = 0; c < COLS; c++) { const [x, y] = hexXY(c, r), d = Math.hypot(mx - x, my - y); if (d < bd) { bd = d; hit = { c, r }; } }
-  if (!hit || bd > HR) return;
+  const hit = hexHit(cv(), ev);
+  if (!hit) return;
   const list = deskPets(), occ = list.find(p => p.pos && p.pos.c === hit.c && p.pos.r === hit.r);
   if (selPet != null) {
     const p = list.find(x => x.id === selPet);
@@ -878,7 +978,7 @@ function renderBattleSide() {
   $('#battleSide').innerHTML = `
     <div><b>今日可對戰：${Math.max(0, battlesLeft())} 場</b> <span class="muted">（每天 ${CFG.BATTLE_BASE} 場；每答對 ${CFG.BATTLE_PER_CORRECT} 題再換 1 場，最多 +${CFG.BATTLE_BONUS_MAX}；今日已換 ${S.daily.bonus} 場）</span></div>
     <div class="tlist">${list.map(p => `<span class="tchip ${selPet === p.id ? 'sel' : ''}" data-sel="${p.id}"><span class="mini">${petImg(p, 26)}</span>${petName(p)} Lv.${level(p.xp)}</span>`).join('') || '<span class="muted">桌面上沒有寵物</span>'}</div>
-    <div class="muted">羈絆：${bd.map(b => `${catTag(b.cat)}×${b.n}（${BOND_TXT(b.tier)}）`).join('　') || '無（同屬性湊 2 隻、3 隻各有一階加成）'}</div>
+    <div class="muted">羈絆：${bd.map(b => `${catTag(b.cat)}×${b.n}（${BOND_TXT(b)}）`).join('　') || `無（同屬性湊 ${SYN_AT.join('、')} 隻各有一階效果，詳見「戰棋闖關」）`}</div>
     <div style="display:flex;gap:8px;margin:12px 0;flex-wrap:wrap">
       <button class="btn alt" id="bArr">自動排陣</button>
       <button class="btn warn" id="bFight" ${battlesLeft() <= 0 || !list.length || replaying ? 'disabled' : ''}>開始對戰</button>
@@ -900,7 +1000,7 @@ function startBattle() {
   const mine = teamSnapshot(list), opp = makeOpponent(rnd);
   const res = simulate(mine, opp.team, seed);
   S.daily.battles++; save();
-  replaying = true; selPet = null; skipFlag = false; renderBattleSide();
+  replaying = true; replayTab = 'battle'; selPet = null; skipFlag = false; renderBattleSide();
   playReplay(res, () => {
     replaying = false;
     const win = res.winner === 0, draw = res.winner === -1;
@@ -915,8 +1015,8 @@ function startBattle() {
     setTimeout(() => { if (!replaying) drawFormation(); }, 2500);
   });
 }
-function playReplay(res, done) {
-  const g = ctx(), F = res.frames, STEP = 170;
+function playReplay(res, done, g = ctx()) {
+  const F = res.frames, STEP = 170;
   const pops = [];
   let t = 0, last = performance.now(), lastIdx = -1;
   function frame(now) {
@@ -951,6 +1051,384 @@ function playReplay(res, done) {
   requestAnimationFrame(frame);
 }
 
+// ============================================================
+// 戰棋闖關：商店買精靈、三合一升星、湊羈絆撐過 12 回合；答單字題賺金幣、免費刷新商店
+// ============================================================
+const CH = { ROUNDS: 12, HP: 30, GOLD: 8, LV0: 3, LV_MAX: 6, LV_COST: { 3: 4, 4: 6, 5: 8 }, BENCH: 8, SHOP: 5, REROLL: 2,
+             INCOME: 5, Q_PER_ROUND: 3, STAR_MUL: [1, 1.8, 3.0], BOSS: [6, 12] };
+// 精靈價格 1～3 金：越貴越少見，等級越高越容易出現
+const COST = { onigiri: 1, sprout: 1, teddy: 1, abc: 1, berry: 2, fist: 2, letter: 2, gear: 2, cloud: 3, heart: 3, lamp: 3, star: 3 };
+const ODDS = { 3: [0.75, 0.25, 0], 4: [0.55, 0.35, 0.10], 5: [0.40, 0.40, 0.20], 6: [0.25, 0.40, 0.35] };
+let chessSel = null, chessQ = null;
+const chessCtx = () => $('#chessBoard').getContext('2d');
+const chBoard = () => S.chess.units.filter(u => u.pos);
+const chBenchFree = () => { for (let i = 0; i < CH.BENCH; i++) if (!S.chess.units.some(u => u.bench === i)) return i; return -1; };
+const sellPrice = u => COST[u.sp] * 3 ** u.star;
+const captainOf = u => u.petId == null ? null : S.pets.find(p => p.id === u.petId);
+function activeCaptain() {
+  return S.chess?.phase === 'prep' ? S.pets.find(p => p.id === S.chess.captainId) : null;
+}
+const unitStage = u => captainOf(u)?.stage ?? u.star;
+const unitName = u => (u.petId ? '👑 ' : '') + SP[u.sp].names[unitStage(u)];
+function chessStats(u) {
+  const p = captainOf(u);
+  const growth = p ? 1 + 0.1 * p.stage + Math.min(0.2, (level(p.xp) - 1) * 0.01) : 1;
+  const scale = CH.STAR_MUL[u.star] * growth;
+  return { scale, hp: SP[u.sp].hp * scale * (p?.iv.hp ?? 1), atk: SP[u.sp].atk * scale * (p?.iv.atk ?? 1) };
+}
+const unitImg = (u, size) => `<img src="${spriteSrc(u.sp, unitStage(u))}" width="${size}" height="${size}" alt="${unitName(u)}" draggable="false">`;
+
+// ----- 規則（不碰畫面） -----
+function chessNew(id) {
+  const p = S.pets.find(x => x.id === id) || deskPets()[0] || S.pets[0];
+  if (!p) return;
+  S.chess = { round: 1, hp: CH.HP, gold: CH.GOLD, lvl: CH.LV0, streak: 0, wins: 0, units: [], shop: [], qLeft: CH.Q_PER_ROUND,
+              nextUid: 1, phase: 'prep', enemy: null, log: [], result: null };
+  const c = S.chess;
+  c.captainId = p.id;
+  delete S.nextCaptain;
+  c.units.push({ uid: c.nextUid++, petId: p.id, sp: p.sp, star: 0, bench: null,
+    pos: { c: Math.floor(COLS / 2), r: SP[p.sp].range > 1 ? 6 : 4 } });
+  S.chessStats.runs++;
+  chessSel = null; chessQ = null;
+  chessRoll(); chessMakeEnemy();
+}
+function chessRoll() {
+  const c = S.chess, o = ODDS[c.lvl];
+  c.shop = Array.from({ length: CH.SHOP }, () => {
+    const x = Math.random(), cost = x < o[0] ? 1 : x < o[0] + o[1] ? 2 : 3;
+    return pick(SPECIES.filter(s => COST[s.id] === cost)).id;
+  });
+}
+// 同種同星湊滿 3 隻就合成升一星（優先保留場上那隻），可以連鎖升星
+function chessMerge() {
+  const c = S.chess, where = u => u.petId ? 3 : u.pos ? 2 : u.bench >= 0 ? 1 : 0;
+  let merged = null;
+  for (let again = true; again;) {
+    again = false;
+    for (let star = 0; star < 2 && !again; star++) for (const sp of SPECIES) {
+      const g = c.units.filter(u => u.sp === sp.id && u.star === star);
+      if (g.length < 3) continue;
+      g.sort((a, b) => where(b) - where(a));
+      const keep = g[0], gone = g.slice(1, 3);
+      keep.star++; c.units = c.units.filter(u => !gone.includes(u));
+      if (gone.some(u => u.uid === chessSel)) chessSel = null;
+      merged = keep; again = true; break;
+    }
+  }
+  return merged;
+}
+function chessBuy(i) {
+  const c = S.chess, sp = c.shop[i]; if (!sp) return false;
+  if (c.gold < COST[sp]) { toast('金幣不夠'); return false; }
+  const free = chBenchFree(), canMerge = c.units.filter(u => u.sp === sp && u.star === 0).length >= 2;
+  if (free < 0 && !canMerge) { toast('備戰席滿了，先賣掉或放上棋盤'); return false; }
+  c.gold -= COST[sp]; c.shop[i] = null;
+  c.units.push({ uid: c.nextUid++, sp, star: 0, pos: null, bench: free });
+  const m = chessMerge();
+  if (m) toast(`⭐ ${unitName(m)} 升到 ${m.star + 1} 星！`);
+  return true;
+}
+function chessSell(uid) {
+  const c = S.chess, u = c.units.find(x => x.uid === uid); if (!u) return;
+  if (u.petId) return;
+  c.gold += sellPrice(u); c.units = c.units.filter(x => x !== u);
+  if (chessSel === uid) chessSel = null;
+}
+function chessLevelUp() {
+  const c = S.chess, cost = CH.LV_COST[c.lvl];
+  if (c.lvl >= CH.LV_MAX) return false;
+  if (c.gold < cost) { toast('金幣不夠'); return false; }
+  c.gold -= cost; c.lvl++; return true;
+}
+function chessReroll() {
+  const c = S.chess;
+  if (c.gold < CH.REROLL) { toast('金幣不夠，可以改用答題免費刷新'); return false; }
+  c.gold -= CH.REROLL; chessRoll(); return true;
+}
+// 移動：目標是備戰席 { bench } 或棋盤格 { c, r }；有精靈就互換位置
+function chessMove(uid, target) {
+  const c = S.chess, u = c.units.find(x => x.uid === uid); if (!u) return false;
+  const occ = target.bench != null ? c.units.find(x => x.bench === target.bench) : c.units.find(x => x.pos && x.pos.c === target.c && x.pos.r === target.r);
+  if (occ === u) return true;
+  if ((u.petId && target.bench != null) || (occ?.petId && !u.pos)) {
+    toast('隊長必須留在棋盤上，可以和場上的隊友換位'); return false;
+  }
+  if (target.bench == null && !u.pos && !occ && chBoard().length >= c.lvl) { toast(`場上最多 ${c.lvl} 隻，升級可以多放`); return false; }
+  const from = { pos: u.pos, bench: u.bench };
+  if (target.bench != null) { u.bench = target.bench; u.pos = null; } else { u.pos = { c: target.c, r: target.r }; u.bench = null; }
+  if (occ) { occ.pos = from.pos; occ.bench = from.pos ? null : from.bench; }
+  return true;
+}
+// 出題：錯題和快忘的字優先，其次是還沒熟練的字
+function chessPickWord() {
+  const last = chessQ && chessQ.word, ok = w => w !== last;
+  const seen = WORDS.filter(x => S.words[x.w] && S.words[x.w].seen && ok(x.w)), wrong = S.wrongBank.filter(ok), r = Math.random();
+  if (wrong.length && r < 0.3) return pick(wrong);
+  const p = activeCaptain();
+  if (p && r >= 0.6) {
+    const focus = WORDS.filter(x => ok(x.w) && x.cat === SP[p.sp].cat && !S.words[x.w]?.learned);
+    if (focus.length) return pick(focus).w;
+  }
+  if (seen.length && r < 0.6) return seen.sort((a, b) => recallP(a.w) - recallP(b.w))[Math.floor(Math.random() * Math.min(5, seen.length))].w;
+  const fresh = WORDS.filter(x => ok(x.w) && !(S.words[x.w] && S.words[x.w].m >= 3));
+  return pick(fresh.length ? fresh : WORDS.filter(x => ok(x.w))).w;
+}
+function chessAsk(purpose) {
+  if (purpose === 'gold' && S.chess.qLeft <= 0) return;
+  const w = chessPickWord(), r = S.words[w];
+  chessQ = Object.assign(buildQ(w, !r || r.m <= 0 ? 'en2zh' : pick(['en2zh', 'zh2en', 'cloze'])), { purpose, shownAt: Date.now() });
+}
+function chessAnswer(ans) {
+  const c = S.chess, q = chessQ; if (!q || q.done || c?.phase !== 'prep' || S.pure) return;
+  q.done = true; q.ans = ans; q.ok = ans === q.answer;
+  markWord(q, q.ok, 'chess', q.shownAt);
+  const reward = rewardAnswer(q, q.ok, 'chess', activeCaptain());
+  q.xp = reward.gain * rule('XP_MUL');
+  if (q.ok) {
+    c.trained = true;
+    S.pets.forEach(checkEvo);
+    renderDesk();
+  }
+  if (q.purpose === 'gold') { c.qLeft--; if (q.ok) c.gold++; }
+  else if (q.ok) chessRoll();
+}
+function chessMakeEnemy() {
+  const c = S.chess, r = c.round, boss = CH.BOSS.includes(r);
+  const n = Math.min(6, 2 + Math.floor((r - 1) / 2) + (boss ? 1 : 0));
+  const cats = shuffle(Object.keys(CATS)).slice(0, 2);   // 對手主打兩個屬性，會有羈絆
+  const p1 = Math.min(0.7, Math.max(0, (r - 2) * 0.09)), p2 = Math.min(0.2, Math.max(0, (r - 9) * 0.07));   // 2 星從第 3 回合、3 星從第 10 回合開始出現
+  const units = Array.from({ length: n }, () => {
+    const sp = Math.random() < 0.7 ? pick(SPECIES.filter(s => cats.includes(s.cat))) : pick(SPECIES), x = Math.random();
+    return { sp: sp.id, star: x < p2 ? 2 : x < p2 + p1 ? 1 : 0, pos: null };
+  });
+  autoArrange(units);
+  c.enemy = { name: r === CH.ROUNDS ? '👹 期末大魔王' : boss ? '👺 期中魔王' : pick(OPP_NAMES) + ' 的隊伍', boss, units,
+              mul: (1 + 0.025 * (r - 1)) * (boss ? 1.15 : 1), pow: 1 + 0.02 * r };
+}
+// 戰棋單位 → simulate() 的隊伍格式；我方技能強度 = 該類學會字數（skillPow）
+function chessTeam(list, mul, powOf) {
+  return list.map(u => {
+    const sp = SP[u.sp], stats = chessStats(u), stage = unitStage(u);
+    return { sp: u.sp, stage, name: sp.names[stage], em: sp.em[stage], cat: sp.cat, hp: Math.round(stats.hp * mul), atk: stats.atk * mul,
+             range: sp.range, as: sp.as, scale: stats.scale * mul, pow: powOf(sp.cat), pos: { ...u.pos } };
+  });
+}
+// 打一回合：結果馬上寫進存檔（重新整理也不能重打），播放只是重現
+function chessResolve(seed) {
+  const c = S.chess, e = c.enemy, r = c.round;
+  const res = simulate(chessTeam(chBoard(), 1, skillPow), chessTeam(e.units, e.mul, () => e.pow), seed);
+  const last = res.frames[res.frames.length - 1].units;
+  const left = res.meta.filter(m => m.side === 1 && last[m.id].alive).length;
+  const win = res.winner === 0, draw = res.winner === -1;
+  let line = `第 ${r} 回合 vs ${e.name}：`;
+  if (win) { c.wins++; c.streak = c.streak > 0 ? c.streak + 1 : 1; line += '🏆 勝利'; }
+  else {
+    const dmg = Math.max(1, Math.round((2 + Math.ceil(r / 3) + left) * (draw ? 0.5 : 1)));
+    c.hp = Math.max(0, c.hp - dmg); c.streak = c.streak < 0 ? c.streak - 1 : -1;
+    line += `${draw ? '🤝 平手' : '💥 落敗'}，生命 −${dmg}`;
+  }
+  const captain = activeCaptain();
+  if (captain && c.trained) {
+    const xp = (win ? 5 : 2) * rule('XP_MUL');
+    captain.xp += xp;
+    checkEvo(captain);
+    line += `　👑 ${petName(captain)} +${xp} 經驗`;
+  }
+  c.trained = false;
+  if (c.hp <= 0 || r >= CH.ROUNDS) chessFinish(c.hp > 0, win && r >= CH.ROUNDS);
+  else {
+    const interest = Math.min(3, Math.floor(c.gold / 10)), st = Math.abs(c.streak) >= 4 ? 2 : Math.abs(c.streak) >= 2 ? 1 : 0;
+    const inc = CH.INCOME + interest + st + (win ? 1 : 0);
+    line += `　收入 +${inc} 金（基本 ${CH.INCOME}${interest ? `、利息 ${interest}` : ''}${st ? `、${c.streak > 0 ? '連勝' : '連敗'} ${st}` : ''}${win ? '、勝利 1' : ''}）`;
+    c.gold += inc; c.round++; c.qLeft = CH.Q_PER_ROUND;
+    chessRoll(); chessMakeEnemy();
+  }
+  c.log.unshift(line); c.log = c.log.slice(0, 30);
+  return { res, win, draw };
+}
+// 一局結束：勝場換排行分數；撐過 12 回合送一顆蛋（場上最多的屬性）
+function chessFinish(cleared, beatBoss) {
+  const c = S.chess, sc = c.wins * 5 + (cleared ? 30 : 0) + (beatBoss ? 20 : 0);
+  S.score += sc;
+  let egg = null;
+  if (cleared) {
+    const cnt = {}; chBoard().forEach(u => cnt[SP[u.sp].cat] = (cnt[SP[u.sp].cat] || 0) + 1);
+    egg = { cat: Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0] || 'general', prog: 0, need: rule('HATCH_NEED') };
+    S.eggs.push(egg); S.chessStats.clears++;
+  }
+  S.chessStats.bestWins = Math.max(S.chessStats.bestWins, c.wins);
+  chessQ = null; chessSel = null;
+  c.phase = 'over'; c.result = { cleared, beatBoss, round: c.round, wins: c.wins, score: sc, egg: egg && egg.cat };
+}
+
+// ----- 畫面 -----
+function chessFight() {
+  const c = S.chess;
+  if (replaying || !c || c.phase !== 'prep') return;
+  if (!chBoard().length) return toast('先把精靈放上棋盤：點備戰席的精靈，再點下方綠色格子');
+  chessQ = null; chessSel = null;
+  const out = chessResolve((Date.now() ^ (c.round * 7919)) >>> 0);
+  save();
+  replaying = true; replayTab = 'chess'; skipFlag = false; renderChess();
+  playReplay(out.res, () => {
+    replaying = false; renderChess(); renderHeader(); renderDesk();
+    const r = S.chess.result;
+    if (S.chess.phase === 'over') toast(r.cleared ? `🎉 闖關成功！排行分數 +${r.score}` : `☠️ 生命歸零，闖關結束。排行分數 +${r.score}`);
+    else toast(out.win ? '🏆 這回合贏了！' : out.draw ? '🤝 平手' : '💥 這回合輸了');
+  }, chessCtx());
+}
+function drawChess() {
+  if (replaying) return;
+  const g = chessCtx(), c = S.chess; drawGrid(g, true);
+  if (c && c.phase === 'prep') {
+    c.enemy.units.forEach(u => { const [x, y] = hexXY(COLS - 1 - u.pos.c, ROWS - 1 - u.pos.r); drawUnit(g, x, y, { sp: u.sp, stage: u.star }, 1, null, { alpha: 0.6, stars: u.star + 1 }); });
+    chBoard().forEach(u => { const [x, y] = hexXY(u.pos.c, u.pos.r); drawUnit(g, x, y, { sp: u.sp, stage: unitStage(u) }, 0, null, { captain: !!u.petId, sel: chessSel === u.uid, stars: u.star + 1 }); });
+  }
+  g.fillStyle = '#7a7268'; g.font = '12px sans-serif'; g.textAlign = 'left';
+  g.fillText('敵方（下一回合的對手）', 8, 14); g.fillText('我方排陣區', 8, g.canvas.height - 6);
+}
+function chessClick(ev) {
+  if (replaying || !S.chess || S.chess.phase !== 'prep') return;
+  const hit = hexHit($('#chessBoard'), ev); if (!hit) return;
+  chessPick({ c: hit.c, r: hit.r });
+}
+// 點選：沒選精靈時選起來，已選時移過去
+function chessPick(target) {
+  const c = S.chess, occ = target.bench != null ? c.units.find(x => x.bench === target.bench) : c.units.find(x => x.pos && x.pos.c === target.c && x.pos.r === target.r);
+  if (chessSel == null) chessSel = occ ? occ.uid : null;
+  else if (occ && occ.uid === chessSel) chessSel = null;
+  else if (chessMove(chessSel, target)) { chessSel = null; save(); }
+  renderChess();
+}
+function chessQBox() {
+  const c = S.chess, q = chessQ;
+  if (!q) return `<div class="chq"><b>📖 單字補給</b>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button class="btn" id="cQGold" ${c.qLeft ? '' : 'disabled'}>補給題（剩 ${c.qLeft} 題，答對 +1 金）</button>
+      <button class="btn alt" id="cQRoll">答題免費刷新商店</button></div>
+      <div class="muted">答對可孵蛋、累積每日點數並培養桌寵與隊長。答錯會加入錯題本。</div></div>`;
+  const W = WMAP[q.word];
+  const prompt = q.type === 'en2zh' ? `<b style="font-size:22px">${esc(W.w)}</b>　<span class="muted">選出中文意思</span>`
+    : q.type === 'zh2en' ? `<b style="font-size:22px">${esc(W.zh)}</b>　<span class="muted">選出英文單字</span>`
+    : `<b>${esc(W.s.replace(new RegExp('\\b' + W.w + '\\b', 'i'), '_____'))}</b><div class="muted">${esc(W.sz)}</div>`;
+  const opts = q.opts.map((o, i) => {
+    let cls = 'opt';
+    if (q.done) { if (o === q.answer) cls += ' right'; else if (o === q.ans) cls += ' wrong'; }
+    return `<button class="${cls}" data-co="${esc(o)}" ${q.done ? 'disabled' : ''}><span class="k">${i + 1}</span>${esc(o)}</button>`;
+  }).join('');
+  const more = q.purpose === 'gold' && c.qLeft > 0;
+  const fb = !q.done ? '' : `<div class="fb ${q.ok ? 'ok' : 'no'}" style="margin-top:8px;padding:8px 10px"><div>${q.ok ? (q.purpose === 'gold' ? '✅ 答對！+1 金' : '✅ 答對！商店已刷新') : `正確答案：<b>${esc(q.answer)}</b>`}</div>
+      ${q.ok ? `<div>${q.xp ? '每隻受訓精靈 +' + q.xp + ' 經驗' : '今日點數已滿，仍可孵蛋'}</div>` : ''}
+      <button class="btn" id="cQNext">${more ? `下一題（剩 ${c.qLeft}）` : '關閉'}（Enter）</button></div>`;
+  return `<div class="chq"><div class="badges"><span class="badge mode-extra">${q.purpose === 'gold' ? '補給題' : '答題刷新'}</span><span class="badge">${TYPE_NAME[q.type]}</span>${catTag(W.cat)}</div>
+    <div style="margin-bottom:8px">${prompt}</div><div class="opts">${opts}</div>${fb}</div>`;
+}
+function chessQNext() {
+  if (!chessQ || !chessQ.done) return;
+  if (chessQ.purpose === 'gold' && S.chess.qLeft > 0) chessAsk('gold'); else chessQ = null;
+  renderChess();
+}
+function renderChess() {
+  const side = $('#chessSide'), bench = $('#chessBench'), shop = $('#chessShop'), c = S.chess, st = S.chessStats;
+  if (replaying && replayTab === 'chess') {
+    side.innerHTML = `<h3 style="margin-top:0">⚔️ 第 ${c.phase === 'over' ? c.result.round : c.round - 1} 回合對戰中…</h3>
+      <div style="display:flex;gap:8px"><button class="btn alt" id="cSpeed">速度 ×${speed}</button><button class="btn alt" id="cSkip">跳過</button></div>`;
+    bench.innerHTML = ''; shop.innerHTML = '';
+    $('#cSpeed').onclick = () => { speed = speed === 1 ? 2 : speed === 2 ? 4 : 1; renderChess(); };
+    $('#cSkip').onclick = () => { skipFlag = true; };
+    return;
+  }
+  if (!c || c.phase === 'over') {
+    const r = c && c.result;
+    side.innerHTML = (r ? `<div class="banner" style="display:block"><h3 style="margin:0 0 6px">${r.cleared ? '🎉 闖關成功！' : '☠️ 闖關結束'}</h3>
+        <div>撐到第 ${r.round} 回合、贏了 ${r.wins} 場${r.beatBoss ? '，打倒期末大魔王！' : ''}</div>
+        <div>排行分數 +${r.score}${r.egg ? `　·　獲得一顆 ${CATS[r.egg].name}蛋 🥚（到寵物倉庫看）` : ''}</div></div>` : '') + `
+      <h3 style="margin-top:0">👑 選擇闖關隊長</h3>
+      <select id="cCaptain" aria-label="選擇闖關隊長" style="width:100%;padding:8px;font:inherit">
+        ${[...deskPets(), ...S.pets.filter(p => !p.desk)].map(p => `<option value="${p.id}" ${p.id === (S.nextCaptain ?? c?.captainId) ? 'selected' : ''}>${p.desk ? '桌面' : '倉庫'} · ${petName(p)} #${p.id} · Lv.${level(p.xp)} · ${CATS[SP[p.sp].cat].name}</option>`).join('')}
+      </select>
+      <div class="chq">隊長免費上場，佔一格，保留個體差異、等級加成和進化外觀。可合成升星，星級只在本局有效。每回合答對至少一題，戰後隊長再得經驗。</div>
+      <ul class="help" style="padding-left:20px;margin:0">
+        <li>用金幣在<b>商店</b>買精靈，放到<b>備戰席</b>，再排上<b>棋盤</b>。每回合和電腦對手自動對戰，共 ${CH.ROUNDS} 回合，第 ${CH.BOSS.join('、')} 回合是魔王。</li>
+        <li><b>三合一升星</b>：3 隻同種同星的精靈會合成高一星（換成下一階的樣子，能力大增）。</li>
+        <li><b>羈絆</b>：場上同屬性湊 ${SYN_AT.join('、')} 隻，有該屬性專屬的效果，例如食物給護盾、自然回血、生活減傷。</li>
+        <li><b>單字補給</b>：每回合 ${CH.Q_PER_ROUND} 題補給題，答對 +1 金；也可以用答題代替花錢刷新商店。學會越多字，技能越強。</li>
+        <li>輸掉回合會扣生命（剩越多敵人扣越多），生命 ${CH.HP} 歸零就結束。每回合有收入，存錢有利息（每 10 金 +1，最多 +3），連勝連敗也有獎勵。</li>
+        <li>撐過 ${CH.ROUNDS} 回合就闖關成功，送一顆蛋；勝場會換成排行分數。</li>
+      </ul>
+      <div style="margin:12px 0"><button class="btn warn" id="cNew">${r ? '再玩一局' : '開始闖關'}</button></div>
+      <div class="muted">戰績：玩了 ${st.runs} 局 · 闖關成功 ${st.clears} 次 · 單局最多 ${st.bestWins} 勝</div>
+      <h3>羈絆一覽</h3>${synPanel([])}`;
+    bench.innerHTML = ''; shop.innerHTML = '';
+    $('#cNew').onclick = () => { chessNew(+$('#cCaptain').value); save(); renderChess(); };
+    drawChess(); return;
+  }
+  const captain = activeCaptain();
+  const board = chBoard(), e = c.enemy, sel = c.units.find(u => u.uid === chessSel);
+  const streak = c.streak >= 2 ? `<span>🔥 ${c.streak} 連勝</span>` : c.streak <= -2 ? `<span>🧊 ${-c.streak} 連敗</span>` : '';
+  const ebd = bonds(e.units.map(u => ({ cat: SP[u.sp].cat })));
+  const lvCost = CH.LV_COST[c.lvl];
+  side.innerHTML = `
+    <div class="chstat"><span>回合 <b>${c.round}</b>/${CH.ROUNDS}${e.boss ? ' <span class="badge mode-forced">魔王</span>' : ''}</span>
+      <span>❤️ <b>${c.hp}</b></span><span>💰 <b>${c.gold}</b> 金</span><span>等級 <b>${c.lvl}</b>（場上 ${board.length}/${c.lvl}）</span>${streak}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn warn" id="cFight">⚔️ 開戰</button>
+      <button class="btn alt" id="cLv" ${c.lvl >= CH.LV_MAX || c.gold < lvCost ? 'disabled' : ''}>${c.lvl >= CH.LV_MAX ? '等級已滿' : `升級：場上 +1 隻（${lvCost} 金）`}</button>
+    </div>
+    ${captain ? `<div class="chq">${petImg(captain, 32)} <b>👑 ${petName(captain)} Lv.${level(captain.xp)}</b> · ${catTag(SP[captain.sp].cat)}
+      <div class="muted">${evoReq(captain)?.ready ? '可到寵物倉庫挑戰進化！' : '經驗 ' + captain.xp} · ${c.trained ? '本回合戰後可得額外經驗' : '答對一題，戰後再得經驗'}</div></div>` : ''}
+    ${captain ? `<div class="muted">已學會 ${learnedCount(SP[captain.sp].cat)} 個同類單字 · 技能 ×${skillPow(SP[captain.sp].cat).toFixed(2)}</div>` : ''}
+    ${chessQBox()}
+    ${sel ? `<div class="chq" style="background:#fff;border-color:var(--line);display:flex;gap:10px;align-items:center">
+        <div style="line-height:0">${unitImg(sel, 56)}</div>
+        <div style="flex:1;font-size:13px"><b>${unitName(sel)}</b> <span style="color:var(--accent2)">${'★'.repeat(sel.star + 1)}</span> ${catTag(SP[sel.sp].cat)}<br>
+          HP ${Math.round(chessStats(sel).hp)}　攻擊 ${Math.round(chessStats(sel).atk)}　${SP[sel.sp].range > 1 ? '遠程' : '近戰'}<br>
+          <span class="muted">「${SP[sel.sp].skill.name}」${SP[sel.sp].skill.desc} · 強度 ×${skillPow(SP[sel.sp].cat).toFixed(2)}</span></div>
+        ${sel.petId ? '👑 隊長' : `<button class="btn del" id="cSell">賣出 +${sellPrice(sel)} 金</button>`}</div>` : ''}
+    <div class="muted" style="margin-top:6px">點精靈選起來，再點棋盤格子或備戰席就能移動；同種同星湊 3 隻自動升星。</div>
+    <h3>羈絆（場上 ${board.length} 隻）</h3>${synPanel(board.map(u => ({ cat: SP[u.sp].cat })))}
+    <h3>下一個對手：${e.name}</h3>
+    <div class="tlist">${e.units.map(u => `<span class="tchip" style="cursor:default"><span class="mini">${unitImg(u, 24)}</span>${unitName(u)} <span style="color:var(--accent2)">${'★'.repeat(u.star + 1)}</span></span>`).join('')}</div>
+    <div class="muted">對手羈絆：${ebd.map(b => `${catTag(b.cat)}${SYN[b.cat].name}×${b.n}`).join('　') || '無'}</div>
+    <h3>紀錄</h3><div class="chlog">${c.log.map(l => `<div>${l}</div>`).join('') || '<span class="muted">還沒開戰</span>'}</div>
+    <div style="margin-top:8px"><button class="btn alt" id="cQuit" style="font-size:12px;padding:5px 10px">放棄這一局</button></div>`;
+  bench.innerHTML = Array.from({ length: CH.BENCH }, (_, i) => {
+    const u = c.units.find(x => x.bench === i);
+    return `<div class="slot ${u ? 'has' : ''} ${u && u.uid === chessSel ? 'sel' : ''}" data-bench="${i}" title="${u ? unitName(u) : '備戰席'}">${u ? unitImg(u, 44) + `<span class="st">${'★'.repeat(u.star + 1)}</span>` : ''}</div>`;
+  }).join('');
+  shop.innerHTML = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px"><b>🛒 商店</b>
+      <button class="btn alt" id="cRoll" style="padding:5px 10px" ${c.gold < CH.REROLL ? 'disabled' : ''}>🔄 刷新（${CH.REROLL} 金）</button>
+      <span class="muted" style="font-size:12px">1／2／3 金機率 ${ODDS[c.lvl].map(x => Math.round(x * 100) + '%').join('／')}</span></div>
+    <div class="shop">${c.shop.map((sp, i) => {
+      if (!sp) return `<div class="scard empty">已購買</div>`;
+      const s = SP[sp], own = c.units.filter(u => u.sp === sp && u.star === 0).length;
+      return `<button class="scard ${own ? 'own' : ''}" data-buy="${i}" ${c.gold < COST[sp] ? 'disabled' : ''}>
+        <img src="${spriteSrc(sp, 0)}" width="46" height="46" alt="${s.names[0]}" draggable="false"><div><b>${s.names[0]}</b></div>
+        <div>${catTag(s.cat)}</div><div class="c">💰 ${COST[sp]}</div><div class="muted" style="font-size:10px">${s.range > 1 ? '遠程' : '近戰'}${own ? ` · ${own}/3` : ''}</div></button>`;
+    }).join('')}</div>`;
+  $('#cFight').onclick = chessFight;
+  $('#cLv').onclick = () => { if (chessLevelUp()) { save(); renderChess(); } };
+  $('#cRoll').onclick = () => { if (chessReroll()) { save(); renderChess(); } };
+  if ($('#cQGold')) $('#cQGold').onclick = () => { chessAsk('gold'); renderChess(); };
+  if ($('#cQRoll')) $('#cQRoll').onclick = () => { chessAsk('roll'); renderChess(); };
+  if ($('#cQNext')) $('#cQNext').onclick = chessQNext;
+  document.querySelectorAll('[data-co]').forEach(b => b.onclick = () => { chessAnswer(b.dataset.co); save(); renderChess(); renderHeader(); });
+  if ($('#cSell')) $('#cSell').onclick = () => { chessSell(chessSel); save(); renderChess(); };
+  $('#cQuit').onclick = () => {
+    const b = $('#cQuit');
+    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = '確定放棄？再按一次'; return; }
+    chessFinish(false, false); save(); renderChess(); renderHeader();
+  };
+  document.querySelectorAll('[data-bench]').forEach(el => el.onclick = () => chessPick({ bench: +el.dataset.bench }));
+  document.querySelectorAll('[data-buy]').forEach(b => b.onclick = () => { if (chessBuy(+b.dataset.buy)) { save(); renderChess(); } });
+  drawChess();
+}
+document.addEventListener('keydown', e => {
+  if (!$('#tab-chess') || !$('#tab-chess').classList.contains('on') || e.repeat || !chessQ) return;
+  if (e.key === 'Enter' && chessQ.done) { e.preventDefault(); chessQNext(); }
+  else if (!chessQ.done && /^[1-4]$/.test(e.key) && chessQ.opts[+e.key - 1]) { chessAnswer(chessQ.opts[+e.key - 1]); save(); renderChess(); renderHeader(); }
+});
+
 // ---------- 桌面 ----------
 let sayTimer = null, sayPet = null, sayText = '';
 function renderDesk() {
@@ -967,6 +1445,7 @@ function renderDesk() {
   document.querySelectorAll('[data-dp]').forEach(el => el.onclick = () => {
     const id = +el.dataset.dp;
     deskPos[id].pauseUntil = performance.now() + 3500;   // 點到的寵物先停下來
+    if (S.nextCaptain === id) delete S.nextCaptain;
     if (S.extraPet === id) return startExtra();
     say(id, pick(mood(S.pets.find(p => p.id === id)).say));
   });
@@ -1043,10 +1522,10 @@ function deskFrame(now) {
 
 // ---------- 頂部與說明 ----------
 function applyVersion() {
-  document.querySelectorAll('#tabs [data-t="pets"], #tabs [data-t="battle"]').forEach(b => b.style.display = S.pure ? 'none' : '');
+  document.querySelectorAll('#tabs [data-t="pets"], #tabs [data-t="battle"], #tabs [data-t="chess"]').forEach(b => b.style.display = S.pure ? 'none' : '');
   $('#desk').style.display = S.pure ? 'none' : '';
   const on = document.querySelector('#tabs button.on');
-  if (S.pure && on && (on.dataset.t === 'pets' || on.dataset.t === 'battle')) switchTab('quiz');
+  if (S.pure && on && ['pets', 'battle', 'chess'].includes(on.dataset.t)) switchTab('quiz');
 }
 function renderHeader() {
   if (S.pure) { $('#hdr').innerHTML = `今日答對 <b>${S.daily.correct}</b>　·　錯題 <b>${S.wrongBank.length}</b>　·　<span style="color:#ffd58a">純練習版</span>`; return; }
@@ -1083,7 +1562,9 @@ function renderHelp() {
       <li><b>寵物額外題</b>：桌面寵物頭上出現 ❗ 時點它，做 5 題舊字；一天最多 4 次、間隔至少 2 小時；獎勵不計入每日上限。</li>
       <li><b>獎勵</b>：選擇題 10 點、拼字 15 點，桌面每隻寵物都拿全額；每天上限 300 點（抽考與額外題不計）。</li>
       <li><b>寵物</b>：12 種原創寵物（6 類各 2 種）；等級上限 Lv.50，越高級升級越慢（升到 Lv.L 要累積 5×(L−1)² 經驗）；3 階段進化：Lv.16 和 Lv.36 時開放「進化挑戰」，做 5 題該寵物同類的單字、全部答對才進化，答錯一題就挑戰失敗，可以再挑戰；個體數值 ±10%；答對有 5% 機率掉該類的蛋，再答對 10 題孵化；太久沒練習會不開心。</li>
-      <li><b>對戰</b>：7×8 六角格，6 對 6 自動移動、找目標、近戰或遠程攻擊，技能有冷卻，技能強度隨該類學會字數提升；同屬性 2 隻、3 隻有羈絆；每天 3 場，每答對 10 題多 1 場（最多 +3）。</li>
+      <li><b>羈絆</b>：場上同屬性湊 2 隻、4 隻生效。食物「飽足」開場護盾、自然「再生」定時回血、身體與健康「鬥志」加攻擊、生活「安穩」減傷、社會與工作「效率」縮短技能冷卻、通用「博學」全隊技能強度提升。對戰和戰棋闖關都適用。</li>
+      <li><b>戰棋闖關</b>：選一隻自己的精靈當隊長。每升一級生命與攻擊加 1%（最多 20%），每次進化再加 10%。答題會複習錯題與隊長屬性單字，答對可孵蛋並與一般練習共用每日點數上限。當回合答對過，隊長戰後勝利再得 5 經驗，其他結果得 2（展示模式 ×10）。一局 12 回合。商店買精靈（1～3 金）、備戰席 8 格、3 隻同種同星合成升星、花金幣升級多放一隻；每回合 3 題單字補給題答對 +1 金，也可以答題免費刷新商店；有利息與連勝連敗獎勵；第 6、12 回合是魔王。撐過 12 回合送一顆蛋，勝場換排行分數。不佔每日對戰場數。</li>
+      <li><b>對戰</b>：7×8 六角格，6 對 6 自動移動、找目標、近戰或遠程攻擊，技能有冷卻，技能強度隨該類學會字數提升；同屬性 2 隻、4 隻有羈絆（各屬性效果不同）；每天 3 場，每答對 10 題多 1 場（最多 +3）。</li>
     </ul>
     <h3>跟正式版的差別</h3>
     <ul>
@@ -1119,6 +1600,7 @@ function switchTab(t) {
   if (t === 'pets') renderPets();
   if (t === 'words') renderWords();
   if (t === 'battle') { renderBattleSide(); drawFormation(); }
+  if (t === 'chess') renderChess();
   if (t === 'help') renderHelp();
   if (t === 'quiz') renderQuiz();
 }
@@ -1145,18 +1627,22 @@ function init() {
   if (S.consent == null) S.consent = false;
   if (!S.records) S.records = [];
   if (S.daily.quizLater == null) S.daily.quizLater = false;
+  if (!S.chessStats) S.chessStats = { runs: 0, clears: 0, bestWins: 0 };
+  if (S.chess === undefined) S.chess = null;
   if (!S.leader) S.leader = [{ n: '小安', s: 120 }, { n: 'Kevin', s: 95 }, { n: '阿哲', s: 70 }, { n: 'Mia', s: 55 }, { n: 'Yuki', s: 30 }];
   dailyCheck();
   if (!S.pets.length) { addPet(newPet('abc')); toast('👋 你的第一隻精靈「字靈」來了！答對題目讓牠長大吧'); }
   save();
   sess = { mode: 'normal', q: null, answered: false, queue: [], idx: 0, total: 0, lastWord: null };
+  chessSel = null; chessQ = null;
   nextQ(); renderAll();
 }
 if (typeof document !== 'undefined' && document.getElementById('board')) {
-  document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { if (!replaying || b.dataset.t === 'battle') switchTab(b.dataset.t); else toast('對戰播放中，看完再切換'); });
+  document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { if (!replaying || b.dataset.t === replayTab) switchTab(b.dataset.t); else toast('對戰播放中，看完再切換'); });
   sizeBoard();
-  SPECIES.forEach(sp => [0, 1, 2].forEach(st => { const im = spriteImg(sp.id, st); im.onload = () => { if (!replaying && $('#tab-battle').classList.contains('on')) drawFormation(); }; }));
+  SPECIES.forEach(sp => [0, 1, 2].forEach(st => { const im = spriteImg(sp.id, st); im.onload = () => { if (replaying) return; if ($('#tab-battle').classList.contains('on')) drawFormation(); if ($('#tab-chess').classList.contains('on')) drawChess(); }; }));
   $('#board').addEventListener('click', boardClick);
+  $('#chessBoard').addEventListener('click', chessClick);
   init();
   setInterval(tick, 10000);
   requestAnimationFrame(deskFrame);
